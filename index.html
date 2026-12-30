@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ragu cam</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Turn any laptop, tablet or phone into a live pet camera, and watch it from another browser.">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#d9371c">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main id="home" class="view" hidden>
+  <div class="intro">
+    <h1>Ragu cam</h1>
+    <p>Leave one device at home as the camera. Watch it live from your phone, wherever you are.</p>
+    <div id="saved"></div>
+    <button id="go-camera" class="primary">Use this device as the camera</button>
+    <details id="paste">
+      <summary>I have a watch link</summary>
+      <form id="paste-form">
+        <label for="paste-link">Watch link from the camera</label>
+        <div class="row"><input id="paste-link" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#watch=…"><button>Watch</button></div>
+        <p id="paste-error" class="error" role="alert"></p>
+      </form>
+    </details>
+  </div>
+  <svg class="dog" viewBox="0 0 600 420" aria-hidden="true" preserveAspectRatio="xMidYMax meet">
+    <defs><clipPath id="hd"><path d="M160 420C140 250 180 90 300 90s160 160 140 330z"/></clipPath>
+    </defs>
+    <path d="M160 420C140 250 180 90 300 90s160 160 140 330z" fill="#eda24a"/>
+    <g clip-path="url(#hd)"><path d="M380 80c60 80 50 240 30 350h60V80z" fill="#cf7f2e"/>
+      <path d="M300 80c-24 40-26 90-16 130-60 30-70 90-60 210h152c10-120 0-180-60-210 10-40 8-90-16-130z" fill="#fff1d6"/></g>
+    <path d="M196 124c-62-30-112 14-112 92 0 48 18 82 40 84 30 2 34-50 46-92 8-32 18-60 26-84z" fill="#7a3216"/>
+    <path d="M404 124c62-30 112 14 112 92 0 48-18 82-40 84-30 2-34-50-46-92-8-32-18-60-26-84z" fill="#642710"/>
+    <circle cx="236" cy="196" r="17" fill="#2b0f0a"/><circle cx="364" cy="196" r="17" fill="#2b0f0a"/>
+    <circle cx="230" cy="190" r="5.5" fill="#fff"/><circle cx="358" cy="190" r="5.5" fill="#fff"/>
+    <path d="M214 160q18-14 38-4M386 160q-18-14-38-4" fill="none" stroke="#7a3216" stroke-width="8" stroke-linecap="round"/>
+    <path d="M266 236c0-16 16-22 34-22s34 6 34 22-20 32-34 32-34-16-34-32z" fill="#2b0f0a"/>
+    <path d="M280 228q8-7 20-7" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="5" stroke-linecap="round"/>
+    <ellipse cx="300" cy="302" rx="205" ry="24" fill="#2b0f0a"/>
+    <path d="M118 302c18-26 60-16 84-26 30-12 60 2 96-4 44-8 70-4 100 6 30 8 70 0 84 24-60 24-304 24-364 0z" fill="#8f1d0d"/>
+    <path d="M95 300c60 36 350 36 410 0l-38 130H133z" fill="#ffc83d"/>
+    <path d="M505 300c-22 14-55 21-93 25l-14 105h69z" fill="#e8a51f"/>
+    <text x="272" y="394" font-family="Inter,system-ui,sans-serif" text-anchor="middle" font-size="54" font-weight="800" fill="#2b0f0a" letter-spacing="3">RAGU</text>
+  </svg>
+</main>
+
+<main id="camera" class="view" hidden>
+  <section class="stage"><video id="cam-video" muted playsinline autoplay></video>
+    <div id="cam-start"><p id="cam-msg" role="status">Starting the camera…</p><button id="cam-retry" class="primary" hidden>Start camera</button></div>
+  </section>
+  <section class="panel">
+    <h1><span id="cam-dot" class="dot"></span><span id="cam-status" role="status">Starting…</span></h1>
+    <div class="sound"><span>Sound</span><div class="meter"><i id="cam-meter"></i></div></div>
+    <div class="row wrap">
+      <button id="cam-flip">Switch camera</button><button id="cam-mic" aria-pressed="true">Microphone on</button><button id="cam-dim">Dim screen</button><button id="cam-stop">Stop</button>
+    </div>
+    <h2>Watch from your phone</h2>
+    <div class="pair"><div id="qr" role="img" aria-label="QR code of the watch link"></div>
+      <div><p>Scan this with the phone you will take with you. The link keeps working, so save it as a bookmark.</p>
+      <div class="row wrap"><button id="link-copy" class="primary">Copy link</button><button id="link-share" hidden>Send link</button></div>
+      <p class="small">Anyone who has this link can watch.</p></div></div>
+    <h2>Before you leave</h2>
+    <ul><li>Plug this device in.</li><li>Keep this page open and in front. A locked screen, a closed lid or another app stops the camera.</li><li id="wake-tip" hidden>This browser can’t keep the screen on by itself. Set auto-lock to Never.</li><li>Test it from your phone with Wi-Fi off, so you know it works from outside.</li></ul>
+    <details><summary>Settings</summary>
+      <label for="cam-name">Camera name</label><input id="cam-name" maxlength="40" autocomplete="off">
+      <h3>Relay server</h3>
+      <p class="small">Only needed if the video won’t connect from outside your home. A free account at <a href="https://www.expressturn.com" target="_blank" rel="noopener noreferrer">ExpressTURN</a> gives you these three values.</p>
+      <label for="turn-url">Server address</label><input id="turn-url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="relay1.expressturn.com:3478">
+      <label for="turn-user">Username</label><input id="turn-user" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <label for="turn-pass">Password</label><input id="turn-pass" type="password" autocomplete="off">
+      <div class="row wrap"><button id="turn-save">Save relay</button><span id="turn-note" class="small" role="status"></span></div>
+      <h3>Watch link</h3>
+      <p class="small">A new link locks out everyone who has the old one, including you.</p>
+      <button id="link-new">Make a new link</button>
+    </details>
+  </section>
+  <button id="dim" hidden><span>Camera is on. Tap to light the screen.</span></button>
+</main>
+
+<main id="viewer" class="view" hidden>
+  <section class="stage" id="v-stage"><video id="v-video" muted playsinline autoplay></video>
+    <div id="v-wait"><p id="v-msg" role="status">Connecting…</p><p id="v-help" class="small"></p></div>
+    <header><button id="v-back" aria-label="Back to start">Back</button><b id="v-name"></b><span class="live"><span id="v-dot" class="dot"></span><span id="v-state">Connecting</span></span></header>
+  </section>
+  <section class="panel">
+    <div class="row wrap tools">
+      <button id="v-sound" aria-pressed="false">Turn sound on</button><button id="v-talk" aria-pressed="false">Talk</button><button id="v-snap">Take photo</button><button id="v-flip" hidden>Switch camera</button><button id="v-torch" hidden aria-pressed="false">Light</button><button id="v-full">Full screen</button><button id="v-pip" hidden>Pop out</button>
+    </div>
+    <p id="v-note" class="small" role="status"></p>
+    <div class="sound"><span>Sound at home</span><div class="meter"><i id="v-meter"></i></div></div>
+    <h2>Activity</h2>
+    <p id="v-none" class="small">Movement and barking show up here, even from when you weren’t watching.</p>
+    <ol id="v-log"></ol>
+    <details><summary>Settings</summary>
+      <label for="v-motion">Notice movement</label><select id="v-motion"><option value="0">Off</option><option value="1">Big movements only</option><option value="2">Normal</option><option value="3">Small movements too</option></select>
+      <label for="v-noise">Notice sounds</label><select id="v-noise"><option value="0">Off</option><option value="1">Loud barking only</option><option value="2">Normal</option><option value="3">Quiet sounds too</option></select>
+      <label for="v-quality">Video quality</label><select id="v-quality"><option value="auto">Best the connection allows</option><option value="low">Save mobile data</option></select>
+      <label class="check" for="v-chime"><input type="checkbox" id="v-chime"> Chime on new activity while this page is open</label>
+      <p id="v-path" class="small"></p>
+      <button id="v-forget">Remove this camera from this device</button>
+    </details>
+  </section>
+</main>
+
+<noscript>This page needs JavaScript.</noscript>
+<script src="vendor/peerjs.min.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

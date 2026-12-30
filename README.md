@@ -1,0 +1,34 @@
+# Ragu cam
+
+A web page that turns a laptop, tablet or phone into a live camera, and lets you watch it from another browser. Nothing to install.
+
+## Use it
+
+1. On the device that stays home, open the page and choose **Use this device as the camera**. Allow the camera and microphone.
+2. Scan the QR code with the phone you take with you, and bookmark the page it opens.
+3. Leave the camera device plugged in, unlocked, with the page in front.
+
+While watching you can listen, talk, take a photo, switch the camera and see a list of recent movement and sounds.
+
+## Publish it on GitHub Pages
+
+Put these files at the top of a repository, then choose **Settings > Pages > Deploy from a branch > main / (root)**. There is no build step. The page must be served over https, which GitHub Pages does.
+
+## How it connects
+
+- Video goes straight between the two browsers over WebRTC, encrypted. It isn't recorded or uploaded.
+- The public [PeerJS](https://peerjs.com) server only introduces the browsers to each other. It is free and comes with no uptime promise.
+- The watch link holds a secret key, after the `#`, which browsers don't send to any server. Both ends prove they know it before any video flows. Anyone with the link can watch; **Settings > Make a new link** on the camera locks old links out.
+- Some networks block direct connections, mobile ones above all. The video then needs a relay (TURN) server. The page tries the PeerJS one; for something more dependable, enter your own under **Settings > Relay server** on the camera.
+
+## Limits
+
+- Browsers stop the camera when the phone locks or another app comes to the front.
+- The activity list lives in the camera page's memory (last 60 items) and clears when that page reloads.
+- There are no push notifications while the watch page is closed.
+
+## Test locally
+
+`npx http-server` and open `http://localhost:8080`. Cameras work on `localhost` without https, but not on other devices over plain http.
+
+`vendor/` holds PeerJS 1.5.5 and qrcode-generator 2.0.4, both under the MIT license.
