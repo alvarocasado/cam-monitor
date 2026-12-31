@@ -65,3 +65,4 @@ summary{cursor:pointer;padding:11px 0;font-weight:650}
 @media(max-width:480px){.pair{flex-direction:column;align-items:flex-start}#qr{flex-basis:auto;width:210px;align-self:center}}
 @media(min-width:900px){#camera,#viewer{height:100%;display:grid;grid-template-columns:minmax(0,1fr) 410px}#camera .stage,#viewer .stage{height:100%}.panel{overflow-y:auto}}
 @media(prefers-reduced-motion:reduce){.meter i{transition:none}}
+#lock-form p,#lock-form .row{margin-top:12px}#v-pass{width:min(100%,340px)}#v-pass input{flex:1}

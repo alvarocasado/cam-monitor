@@ -11,7 +11,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com stun: turn: turns:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
-<link rel="stylesheet" href="style.css?5">
+<link rel="stylesheet" href="style.css?6">
 </head>
 <body>
 
@@ -65,12 +65,20 @@
     <div class="pair" id="pair"><img id="qr" alt="QR code of the watch link">
       <div><p>Scan this with the phone you will take with you. The link keeps working, so save it as a bookmark.</p>
       <div class="row wrap"><button id="link-copy" class="primary">Copy link</button><button id="link-share" hidden>Send link</button></div>
-      <p class="small">Anyone who has this link can watch.</p><p id="link-relay" class="small" hidden>It includes your relay server’s password.</p></div></div>
+      <p id="link-who" class="small"></p><p id="link-relay" class="small" hidden>It includes your relay server’s password.</p></div></div>
     <div id="link-hidden" hidden><p>A phone has connected, so the link is hidden from anyone passing by.</p><button id="link-show">Show link</button></div>
     <h2>Before you leave</h2>
     <ul><li>Plug this device in.</li><li>Keep this page open and in front. A locked screen, a closed lid or another app stops the camera.</li><li id="wake-tip" hidden>This browser can’t keep the screen on by itself. Set auto-lock to Never.</li><li>Test it from your phone with Wi-Fi off, so you know it works from outside.</li></ul>
     <details><summary>Settings</summary>
       <label for="cam-name">Camera name</label><input id="cam-name" maxlength="40" autocomplete="off">
+      <h3>Password</h3>
+      <p id="lock-state" class="small"></p>
+      <form id="lock-form">
+        <label for="lock-word">New password</label><input id="lock-word" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false">
+        <label for="lock-ttl">Ask each phone again after</label><select id="lock-ttl"><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="0">Never</option></select>
+        <p class="small">Setting or changing the password disconnects everyone watching. You can only change it on this device, so don’t leave without knowing it.</p>
+        <div class="row wrap"><button id="lock-save">Set password</button><button id="lock-off" type="button" hidden>Remove password</button><span id="lock-note" class="small" role="status"></span></div>
+      </form>
       <h3>Relay server</h3>
       <p class="small">Only needed if the video won’t connect from outside your home. A free account at <a href="https://www.expressturn.com" target="_blank" rel="noopener noreferrer">ExpressTURN</a> gives you these three values.</p>
       <label for="turn-url">Server address</label><input id="turn-url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="free.expressturn.com:3478">
@@ -87,7 +95,8 @@
 
 <main id="viewer" class="view" hidden>
   <section class="stage" id="v-stage"><video id="v-video" muted playsinline autoplay></video>
-    <div id="v-wait"><p id="v-msg" role="status">Connecting…</p><p id="v-help" class="small"></p></div>
+    <div id="v-wait"><p id="v-msg" role="status">Connecting…</p><p id="v-help" class="small"></p>
+      <form id="v-pass" class="row" hidden><input id="v-word" type="password" aria-label="Password" autocomplete="current-password" autocapitalize="off" spellcheck="false"><button class="primary">Watch</button></form></div>
     <header><button id="v-back" aria-label="Back to start">Back</button><b id="v-name"></b><span class="live"><span id="v-dot" class="dot"></span><span id="v-state">Connecting</span></span></header>
   </section>
   <section class="panel">
@@ -114,6 +123,6 @@
 <noscript>This page needs JavaScript.</noscript>
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="app.js?5"></script>
+<script src="app.js?6"></script>
 </body>
 </html>

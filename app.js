@@ -40,7 +40,7 @@ const prints = d => {
    that takes the handler for everything after that; early messages are kept for it. */
 function handshake(conn, key, role) {
   const mine = hex(crypto.getRandomValues(new Uint8Array(16)));
-  let theirs, expected, done = false, handler = null;
+  let theirs, expected, bind, done = false, handler = null;
   const early = [];
   return new Promise((resolve, reject) => {
     if (conn.serialization !== 'json') return reject(new Error('unexpected'));
@@ -59,18 +59,29 @@ function handshake(conn, key, role) {
           const pc = conn.peerConnection, here = prints(pc.localDescription), there = prints(pc.remoteDescription);
           if (!here || !there) throw new Error('no fingerprint');
           const base = role === 'cam' ? [mine, theirs, here, there] : [theirs, mine, there, here];
+          bind = base.join('|');
           expected = await mac(key, [role === 'cam' ? 'view' : 'cam', ...base].join('|'));
           conn.send({ t: 'auth', m: await mac(key, [role, ...base].join('|')) });
         } else if (m?.t === 'auth' && expected) {
           if (m.m !== expected) throw new Error('wrong key');
           clearTimeout(timer);
           done = true;
-          resolve(h => { handler = h; early.splice(0).forEach(h); });
+          resolve(Object.assign(h => { handler = h; early.splice(0).forEach(h); }, { bind }));
         } else throw new Error('unexpected');
       }).catch(fail);
     });
   });
 }
+
+/* The optional password. It is checked after the key, as a step of its own, so that someone who
+   only has the link must ask the camera about every guess. What crosses the channel is a proof
+   tied to this one connection, never the password, so it is no use to anyone who relays it. */
+const stretch = async (word, salt) => {
+  const k = await crypto.subtle.importKey('raw', enc(word.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc(salt), iterations: 600000 }, k, 256));
+};
+const random = () => hex(crypto.getRandomValues(new Uint8Array(16)));
+const HEX32 = /^[0-9a-f]{32}$/;
 
 const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 function iceServers(t) {
@@ -271,6 +282,60 @@ function camera() {
 
   /* viewers */
   const broadcast = m => { for (const s of sessions) if (s.ok) s.send(m); };
+  /* password: { salt, proof } once set. A phone that got it right holds a pass, valid for ttl days from then. */
+  const lock = () => store.get('lock', null);
+  const ttl = () => store.get('ttl', 30);
+  const wrongs = [];
+  let queue = Promise.resolve(), misses = 0, openAt = 0;
+  const wrongEvent = at => ({ id: at + 'wrong', at, kind: 'wrong', img: '' });
+  // Resolves once this phone has shown a valid pass or the password. Until then it gets nothing else.
+  function unlock(s, listenTo) {
+    s.locked = true;
+    // Someone with only the link must not use up every place, so the longest-waiting one makes way
+    const waiting = [...sessions].filter(o => o.locked);
+    if (waiting.length > 6) waiting[0].end();
+    const refuse = why => { s.send({ t: 'denied', why }); setTimeout(s.end, 3000); };
+    return new Promise(resolve => {
+      const timer = setTimeout(s.end, 30000);
+      let answered = false;
+      const open = pass => { s.locked = false; s.send({ t: 'unlocked', pass }); resolve(); };
+      listenTo(async m => {
+        if (m?.t === 'me') { s.hello = m; return; }
+        if (answered || !['none', 'pass', 'word'].includes(m?.t)) return;
+        answered = true; clearTimeout(timer);
+        if (m.t === 'none') return refuse('');
+        if (m.t === 'pass') {
+          const p = store.get('passes', []).find(p => p.id === m.id);
+          if (!p || m.m !== await mac(p.secret, 'pass|' + listenTo.bind)) return refuse('changed');
+          if (!sessions.has(s)) return;
+          if (!ttl() || Date.now() - p.at < ttl() * 864e5) return open();
+          store.set('passes', store.get('passes', []).filter(o => o.id !== p.id));
+          return refuse('expired');
+        }
+        // One guess at a time for everyone together, so that more connections don't mean more guesses
+        const hold = setInterval(() => s.send({ t: 'hold' }), 2000);
+        queue = queue.then(async () => {
+          if (Date.now() - openAt > 600000) misses = 0;
+          while (Date.now() < openAt && sessions.has(s)) await wait(250);
+          const l = lock();
+          if (!sessions.has(s) || !l) return s.end();
+          const right = m.m === await mac(l.proof, 'word|' + listenTo.bind);
+          if (!sessions.has(s)) return;
+          if (!right) {
+            openAt = Date.now() + Math.min(30000, 1000 * 2 ** misses++);
+            const at = Date.now(); wrongs.push(at); if (wrongs.length > 20) wrongs.shift();
+            broadcast({ t: 'event', e: wrongEvent(at) });
+            return refuse('wrong');
+          }
+          misses = openAt = 0;
+          const p = { id: random(), secret: random(), at: Date.now() };
+          store.set('passes', [...store.get('passes', []), p].slice(-40));
+          open({ id: p.id, secret: p.secret });
+        }).catch(e => { console.warn('password', e); s.end(); }).finally(() => clearInterval(hold));
+      });
+      s.send({ t: 'lock', salt: lock().salt });
+    });
+  }
   // One phone can hold two connections for a moment while it reconnects
   const watching = () => new Set([...sessions].filter(s => s.ok).map(s => s.device || s)).size;
   const deviceEvent = d => ({ id: d.at + 'device', at: d.at, kind: 'device', img: '' });
@@ -300,7 +365,7 @@ function camera() {
   }
   async function admit(conn) {
     // Strangers who can't prove the key must not use up the places of people who can
-    if (conn.serialization !== 'json' || [...sessions].filter(s => !s.ok).length >= 6) return conn.close();
+    if (conn.serialization !== 'json' || [...sessions].filter(s => !s.ok && !s.locked).length >= 6) return conn.close();
     offerRelay(conn).catch(e => console.warn('relay hint', e));
     const s = { conn, ok: false, pc: null, talking: false, send: m => { try { if (conn.open) conn.send(m); } catch { /* closing */ } } };
     sessions.add(s);
@@ -315,6 +380,7 @@ function camera() {
     let listenTo;
     try { listenTo = await handshake(conn, key, 'cam'); } catch { return end(); }
     if (!sessions.has(s)) return;
+    if (lock()) { await unlock(s, listenTo); if (!sessions.has(s)) return; }
     if ([...sessions].filter(o => o.ok).length >= 6) return end();
     s.ok = true; s.seen = Date.now();
     s.unnamed = setTimeout(() => meet(s, ''), 8000); // it didn't say which device it is
@@ -329,9 +395,10 @@ function camera() {
       s.player.playsInline = true; document.body.append(s.player); s.player.play().catch(() => {});
     };
     let chain = Promise.resolve();
-    listenTo(m => { s.seen = Date.now(); chain = chain.then(() => command(s, m)).catch(e => console.warn('command', e)); });
+    const take = m => { s.seen = Date.now(); chain = chain.then(() => command(s, m)).catch(e => console.warn('command', e)); };
+    listenTo(take); if (s.hello) take(s.hello);
     s.send(state());
-    for (const e of [...events, ...devices.map(deviceEvent)].sort((a, b) => a.at - b.at)) s.send({ t: 'event', e, old: true });
+    for (const e of [...events, ...devices.map(deviceEvent), ...wrongs.map(wrongEvent)].sort((a, b) => a.at - b.at)) s.send({ t: 'event', e, old: true });
     await pc.setLocalDescription(await pc.createOffer());
     s.send({ t: 'offer', sdp: pc.localDescription.sdp, turn: turn() });
     status();
@@ -409,7 +476,7 @@ function camera() {
   };
   $('link-share').hidden = !navigator.share;
   $('link-share').onclick = () => navigator.share({ title: S.name, url: link() }).catch(() => {});
-  $('link-new').onclick = () => { if (confirm('Everyone will need the new link to watch. Make a new one?')) { store.set('key', randomKey()); store.set('devices', []); store.set('token', ''); location.reload(); } };
+  $('link-new').onclick = () => { if (confirm('Everyone will need the new link to watch. Make a new one?')) { store.set('key', randomKey()); store.set('devices', []); store.set('passes', []); store.set('token', ''); location.reload(); } };
   $('cam-retry').onclick = start;
   $('cam-flip').onclick = flip;
   $('cam-mic').onclick = () => {
@@ -438,6 +505,34 @@ function camera() {
     $('turn-note').textContent = v.url ? 'The relay works and is saved. Phones pick it up by themselves.' : 'Relay removed.';
     if (peer) { const old = peer; peer = null; for (const s of [...sessions]) s.end(); old.destroy(); online = false; status(); connect(); }
   };
+  const drawLock = () => {
+    const on = !!lock();
+    $('lock-state').textContent = on ? 'A password is set. To change it, enter a new one.' : 'No password is set. Anyone who has the watch link can watch.';
+    $('link-who').textContent = on ? 'Anyone who has this link and the password can watch.' : 'Anyone who has this link can watch.';
+    $('lock-save').textContent = on ? 'Change password' : 'Set password'; $('lock-off').hidden = !on;
+  };
+  drawLock();
+  $('lock-ttl').value = ttl();
+  $('lock-ttl').onchange = e => { store.set('ttl', +e.target.value); $('lock-note').textContent = 'Saved.'; };
+  $('lock-form').onsubmit = async e => {
+    e.preventDefault();
+    const word = $('lock-word').value, note = t => { $('lock-note').textContent = t; };
+    if (word.length < 8) return note('Use at least 8 characters.');
+    $('lock-save').disabled = true;
+    const salt = random(), l = { salt, proof: await stretch(word, salt) };
+    $('lock-save').disabled = false;
+    store.set('passes', []); store.set('lock', l);
+    if (lock()?.salt !== salt) return note('This browser didn’t save the password, so it isn’t on. Private windows can cause this.');
+    misses = openAt = 0;
+    for (const s of [...sessions]) s.end();
+    $('lock-word').value = ''; drawLock(); note('Saved. Every phone now has to enter it, so try it on yours before you leave.');
+  };
+  $('lock-off').onclick = () => {
+    if (!confirm('Remove the password? Anyone who has the link can then watch.')) return;
+    store.set('lock', null); store.set('passes', []);
+    for (const s of [...sessions]) if (s.locked) s.end();
+    drawLock(); $('lock-note').textContent = 'Password removed.';
+  };
   addEventListener('pagehide', () => peer?.destroy());
   addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
   start();
@@ -449,7 +544,9 @@ function viewer(key, linkTurn) {
   const cams = () => store.get('cams', []);
   const known = cams().find(c => c.key === key);
   let turn = linkTurn || goodTurn(known?.turn);
-  const remember = name => store.set('cams', [{ key, name, turn }, ...cams().filter(c => c.key !== key)]);
+  // The pass stands in for the password on this device; word is one just typed, until the camera answers
+  let pass = known?.pass, word = '', asking = false;
+  const remember = name => store.set('cams', [{ key, name, turn, pass }, ...cams().filter(c => c.key !== key)]);
   let name = known?.name || 'Ragu cam'; if (known) remember(name); // a new one is kept once it proves it's real
   let me = store.get('me', ''); if (!/^[0-9a-f]{32}$/.test(me)) store.set('me', me = hex(crypto.getRandomValues(new Uint8Array(16))));
   $('v-name').textContent = document.title = name;
@@ -460,6 +557,7 @@ function viewer(key, linkTurn) {
   function say(state, msg, help = '') {
     $('v-dot').className = 'dot ' + (state === 'Live' ? 'on' : 'wait');
     $('v-state').textContent = state;
+    asking = false; $('v-pass').hidden = true;
     $('v-wait').hidden = !msg; $('v-msg').textContent = msg || ''; $('v-help').textContent = help;
     for (const id of ['v-talk', 'v-snap', 'v-flip', 'v-torch', 'v-full', 'v-pip', 'v-motion', 'v-noise', 'v-quality']) $(id).disabled = state !== 'Live';
   }
@@ -475,6 +573,34 @@ function viewer(key, linkTurn) {
     drop(); fails++;
     say('Offline', msg, help);
     retry = setTimeout(connect, Math.min(15000, 1000 * 2 ** Math.min(fails, 4)));
+  }
+
+  function ask(why) {
+    drop(); fails = blocked = 0; word = '';
+    // Leave nothing from an earlier visit on screen
+    video.srcObject = null; events.clear(); $('v-log').replaceChildren(); $('v-none').hidden = false; $('v-watchers').textContent = ''; tell('');
+    say('Locked', { wrong: 'That password isn’t right.', changed: 'The password was changed.', expired: 'It’s time to enter the password again.' }[why] || 'This camera has a password.',
+      why === 'wrong' ? 'Check it and try again.' : 'This device will remember it.');
+    asking = true; $('v-pass').hidden = false; $('v-word').value = ''; $('v-word').focus();
+  }
+  $('v-pass').onsubmit = e => {
+    e.preventDefault();
+    if (!(word = $('v-word').value)) return;
+    $('v-word').blur(); fails = 0; connect();
+  };
+  async function answer(m, bind) {
+    if (m.t === 'lock' && HEX32.test(m.salt)) {
+      if (word) {
+        say('Connecting', 'Checking the password…');
+        send({ t: 'word', m: await mac(await stretch(word, m.salt), 'word|' + bind) });
+      } else if (pass) send({ t: 'pass', id: pass.id, m: await mac(pass.secret, 'pass|' + bind) });
+      else { send({ t: 'none' }); ask(); }
+    } else if (m.t === 'denied') { pass = undefined; remember(name); ask(m.why); }
+    else if (m.t === 'hold') say('Connecting', 'Checking the password…', 'There were wrong tries, so this can take a little longer.');
+    else if (m.t === 'unlocked') {
+      word = ''; say('Connecting', 'Connecting to the camera…');
+      if (HEX32.test(m.pass?.id) && HEX32.test(m.pass.secret)) { pass = { id: m.pass.id, secret: m.pass.secret }; remember(name); }
+    }
   }
 
   async function connect() {
@@ -513,7 +639,7 @@ function viewer(key, linkTurn) {
       if (attempt !== run) return;
       l.heard = Date.now(); remember(name); send({ t: 'me', id: me });
       let chain = Promise.resolve();
-      listenTo(on(m => { l.heard = Date.now(); chain = chain.then(on(() => receive(l, m, lost))).catch(e => console.warn('message', e)); }));
+      listenTo(on(m => { l.heard = Date.now(); chain = chain.then(on(() => ['lock', 'denied', 'hold', 'unlocked'].includes(m?.t) ? answer(m, listenTo.bind) : receive(l, m, lost))).catch(e => console.warn('message', e)); }));
     }));
   }
 
@@ -556,11 +682,11 @@ function viewer(key, linkTurn) {
   }
 
   function log(e, old) {
-    if (!e || events.has(e.id) || !['motion', 'noise', 'device'].includes(e.kind)) return;
+    if (!e || events.has(e.id) || !['motion', 'noise', 'device', 'wrong'].includes(e.kind)) return;
     events.set(e.id, e); $('v-none').hidden = true;
     const li = document.createElement('li'), b = document.createElement('button'), text = document.createElement('span'), time = document.createElement('small');
     const at = new Date(e.at), today = at.toDateString() === new Date().toDateString();
-    text.textContent = { motion: 'Movement', noise: 'Sound', device: 'New phone or browser connected' }[e.kind];
+    text.textContent = { motion: 'Movement', noise: 'Sound', device: 'New phone or browser connected', wrong: 'Someone entered a wrong password' }[e.kind];
     time.textContent = at.toLocaleString([], today ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' });
     text.append(time);
     if (/^data:image\/jpeg;base64,/.test(e.img)) b.append(Object.assign(new Image(), { src: e.img, alt: '' }));
@@ -635,9 +761,10 @@ function viewer(key, linkTurn) {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     unseen = 0; document.title = name;
+    if (asking) return;
     if (!live || Date.now() - live.heard > 6000) { fails = 0; connect(); } else video.play().catch(() => {});
   });
-  addEventListener('online', () => { fails = 0; connect(); });
+  addEventListener('online', () => { if (asking) return; fails = 0; connect(); });
   addEventListener('pagehide', drop);
   addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
   connect();
