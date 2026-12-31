@@ -19,7 +19,7 @@ Put these files at the top of a repository, then choose **Settings > Pages > Dep
 - Video goes straight between the two browsers over WebRTC, encrypted. It isn't recorded or uploaded.
 - The public [PeerJS](https://peerjs.com) server only introduces the browsers to each other. It is free and comes with no uptime promise.
 - The watch link holds a secret key, after the `#`, which browsers don't send to any server. Both ends prove they know it before any video flows. Anyone with the link can watch; **Settings > Make a new link** on the camera locks old links out.
-- Some networks block direct connections, mobile ones above all. The video then needs a relay (TURN) server. The page tries the PeerJS one; for something more dependable, enter your own under **Settings > Relay server** on the camera.
+- Some networks block direct connections, mobile ones above all. The video then needs a relay (TURN) server. The page tries the PeerJS one; for something more dependable, enter your own under **Settings > Relay server** on the camera. Saving tests it first. A VPN into the camera's home network also works, with no relay.
 
 ## Limits
 

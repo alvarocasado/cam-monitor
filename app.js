@@ -75,6 +75,16 @@ function turnUrls(text) {
     [`turn:${u}?transport=udp`, `turn:${u}?transport=tcp`, `turns:${u.replace(/:\d+$/, '')}:443?transport=tcp`]);
 }
 
+/* True when the relay accepts these details, by asking it for an address. */
+async function relayWorks(t) {
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: turnUrls(t.url), username: t.user, credential: t.pass }], iceTransportPolicy: 'relay' });
+  try {
+    const got = new Promise(ok => { pc.onicecandidate = e => { if (/ typ relay /.test(e.candidate?.candidate + ' ')) ok(true); }; });
+    pc.createDataChannel('test'); await pc.setLocalDescription(await pc.createOffer());
+    return await Promise.race([got, wait(12000).then(() => false)]);
+  } finally { pc.close(); }
+}
+
 /* ---------- camera ---------- */
 function camera() {
   show('camera');
@@ -336,12 +346,18 @@ function camera() {
   $('cam-name').onchange = e => { S.name = e.target.value.trim() || 'Ragu cam'; store.set('name', S.name); sendState(); };
   const t = store.get('turn', {}) || {};
   $('turn-url').value = t.url || ''; $('turn-user').value = t.user || ''; $('turn-pass').value = t.pass || '';
-  $('turn-save').onclick = () => {
+  $('turn-save').onclick = async () => {
     const v = { url: $('turn-url').value.trim(), user: $('turn-user').value.trim(), pass: $('turn-pass').value.trim() };
     try { if (v.url) new RTCPeerConnection({ iceServers: [{ urls: turnUrls(v.url), username: v.user, credential: v.pass }] }).close(); }
     catch { $('turn-note').textContent = 'That doesn’t look right. Check all three values.'; return; }
+    if (v.url) {
+      $('turn-save').disabled = true; $('turn-note').textContent = 'Testing the relay…';
+      const ok = await relayWorks(v).catch(() => false);
+      $('turn-save').disabled = false;
+      if (!ok) { $('turn-note').textContent = 'The relay didn’t accept these details, so they weren’t saved. Check all three values.'; return; }
+    }
     store.set('turn', v.url ? v : null);
-    $('turn-note').textContent = v.url ? 'Saved. New viewers will use it.' : 'Relay removed.';
+    $('turn-note').textContent = v.url ? 'The relay works and is saved.' : 'Relay removed.';
     if (peer) { const old = peer; peer = null; for (const s of [...sessions]) s.end(); old.destroy(); online = false; status(); connect(); }
   };
   addEventListener('pagehide', () => peer?.destroy());
