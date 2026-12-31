@@ -54,7 +54,7 @@ summary{cursor:pointer;padding:11px 0;font-weight:650}
 .meter i{display:block;height:100%;width:100%;background:var(--butter);transform:scaleX(0);transform-origin:left;transition:transform .2s linear}
 .pair{display:flex;gap:18px;align-items:center}
 .pair>div:last-child{display:grid;gap:10px}
-#qr{flex:0 0 168px;background:#fff;border-radius:14px;padding:4px}#qr svg{display:block;width:100%;height:auto}
+#qr{flex:0 0 168px;width:168px;height:auto;background:#fff;border-radius:14px;padding:4px;image-rendering:pixelated}#link-hidden{display:grid;gap:10px;justify-items:start}
 .tools button{flex:1 1 auto}
 #v-log{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 #v-log button{width:100%;display:flex;gap:14px;align-items:center;text-align:left;padding:8px;background:#3d1911}

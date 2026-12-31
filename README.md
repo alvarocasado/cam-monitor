@@ -21,6 +21,14 @@ Put these files at the top of a repository, then choose **Settings > Pages > Dep
 - The watch link holds a secret key, after the `#`, which browsers don't send to any server. Both ends prove they know it before any video flows. Anyone with the link can watch; **Settings > Make a new link** on the camera locks old links out.
 - Some networks block direct connections, mobile ones above all. The video then needs a relay (TURN) server. The page tries the PeerJS one; for something more dependable, enter your own under **Settings > Relay server** on the camera. Saving tests it first. The watch link then carries the relay details, and phones with an older link get them from the camera, encrypted with the key in the link. A VPN into the camera's home network also works, with no relay.
 
+## Security
+
+- **The watch link is the key.** Whoever has it can watch, listen, talk and change the camera's settings. The camera page hides it once a phone has connected.
+- **You can see who joins.** The activity list shows when a phone or browser connects for the first time, and the watch page says when more than one is watching. If you don't recognise one, use **Settings > Make a new link** on the camera, and change the relay password.
+- **The introduction server isn't trusted.** It sees IP addresses and when you connect, but not the key, the relay password or the video. It could block a connection, not join one.
+- **Pages on the same address share storage.** Every GitHub Pages site under one account's `github.io` address can read what the others save in the browser, including this key, and shares the camera permission. Only publish pages you trust there, or give this one its own address.
+- **Whoever can push to this repository controls the page.** Protect the GitHub account with two-factor sign-in.
+
 ## Limits
 
 - Browsers stop the camera when the phone locks or another app comes to the front.

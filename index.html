@@ -8,10 +8,10 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#d9371c">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com stun: turn: turns:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com stun: turn: turns:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
-<link rel="stylesheet" href="style.css?4">
+<link rel="stylesheet" href="style.css?5">
 </head>
 <body>
 
@@ -62,10 +62,11 @@
       <button id="cam-flip">Switch camera</button><button id="cam-mic" aria-pressed="true">Microphone on</button><button id="cam-dim">Dim screen</button><button id="cam-stop">Stop</button>
     </div>
     <h2>Watch from your phone</h2>
-    <div class="pair"><div id="qr" role="img" aria-label="QR code of the watch link"></div>
+    <div class="pair" id="pair"><img id="qr" alt="QR code of the watch link">
       <div><p>Scan this with the phone you will take with you. The link keeps working, so save it as a bookmark.</p>
       <div class="row wrap"><button id="link-copy" class="primary">Copy link</button><button id="link-share" hidden>Send link</button></div>
-      <p class="small">Anyone who has this link can watch.</p><p id="link-relay" class="small" hidden>It includes your relay server.</p></div></div>
+      <p class="small">Anyone who has this link can watch.</p><p id="link-relay" class="small" hidden>It includes your relay server’s password.</p></div></div>
+    <div id="link-hidden" hidden><p>A phone has connected, so the link is hidden from anyone passing by.</p><button id="link-show">Show link</button></div>
     <h2>Before you leave</h2>
     <ul><li>Plug this device in.</li><li>Keep this page open and in front. A locked screen, a closed lid or another app stops the camera.</li><li id="wake-tip" hidden>This browser can’t keep the screen on by itself. Set auto-lock to Never.</li><li>Test it from your phone with Wi-Fi off, so you know it works from outside.</li></ul>
     <details><summary>Settings</summary>
@@ -77,7 +78,7 @@
       <label for="turn-pass">Password</label><input id="turn-pass" type="password" autocomplete="off">
       <div class="row wrap"><button id="turn-save">Save relay</button><span id="turn-note" class="small" role="status"></span></div>
       <h3>Watch link</h3>
-      <p class="small">A new link locks out everyone who has the old one, including you.</p>
+      <p class="small">A new link locks out everyone who has the old one, including you. If a stranger may have the old link, change your relay password too, because the link includes it.</p>
       <button id="link-new">Make a new link</button>
     </details>
   </section>
@@ -95,6 +96,7 @@
     </div>
     <p id="v-note" class="small" role="status"></p>
     <div class="sound"><span>Sound at home</span><div class="meter"><i id="v-meter"></i></div></div>
+    <p id="v-watchers" class="small" role="status"></p>
     <h2>Activity</h2>
     <p id="v-none" class="small">Movement and barking show up here, even from when you weren’t watching.</p>
     <ol id="v-log"></ol>
@@ -112,6 +114,6 @@
 <noscript>This page needs JavaScript.</noscript>
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="app.js?4"></script>
+<script src="app.js?5"></script>
 </body>
 </html>

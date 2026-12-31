@@ -6,7 +6,8 @@
    Browsers find each other through the public PeerJS server. That server is not
    trusted: both sides prove they hold KEY (which it never sees) over a direct
    encrypted channel, and the proof covers both ends' certificate fingerprints, so
-   nobody can sit in the middle. Video is only negotiated after that. */
+   nobody can sit in the middle. Video is only negotiated after that. Until then,
+   anything unexpected on the channel ends it. */
 
 const $ = id => document.getElementById(id);
 const VERSION = new URL(document.currentScript.src).search.slice(1);
@@ -28,7 +29,12 @@ async function mac(key, text) {
   const k = await crypto.subtle.importKey('raw', enc(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return hex(await crypto.subtle.sign('HMAC', k, enc(text)));
 }
-const prints = d => [...new Set((d?.sdp || '').match(/a=fingerprint:\S+ [\w:]+/gi) || [])].sort().join().toUpperCase();
+/* The certificates in a description. Empty, which fails the handshake, if any mention of a
+   fingerprint isn't a plain line of its own, so that nothing can hide from the comparison. */
+const prints = d => {
+  const text = d?.sdp || '', lines = text.match(/^a=fingerprint:\S+ [\da-f:]+\r?$/gim) || [];
+  return lines.length === (text.match(/fingerprint/gi) || []).length ? [...new Set(lines.map(l => l.trim().toUpperCase()))].sort().join() : '';
+};
 
 /* Resolves once the other side has proved that it holds the key. Resolves to a function
    that takes the handler for everything after that; early messages are kept for it. */
@@ -37,6 +43,7 @@ function handshake(conn, key, role) {
   let theirs, expected, done = false, handler = null;
   const early = [];
   return new Promise((resolve, reject) => {
+    if (conn.serialization !== 'json') return reject(new Error('unexpected'));
     const timer = setTimeout(() => reject(new Error('timeout')), 15000);
     const fail = e => { clearTimeout(timer); reject(e); };
     conn.on('close', () => fail(new Error('closed')));
@@ -47,8 +54,8 @@ function handshake(conn, key, role) {
     conn.on('data', m => {
       chain = chain.then(async () => {
         if (done) { if (handler) handler(m); else early.push(m); }
-        else if (m?.t === 'hi' && !theirs) {
-          theirs = String(m.n);
+        else if (m?.t === 'hi' && !theirs && /^[0-9a-f]{32}$/.test(m.n)) {
+          theirs = m.n;
           const pc = conn.peerConnection, here = prints(pc.localDescription), there = prints(pc.remoteDescription);
           if (!here || !there) throw new Error('no fingerprint');
           const base = role === 'cam' ? [mine, theirs, here, there] : [theirs, mine, there, here];
@@ -59,7 +66,7 @@ function handshake(conn, key, role) {
           clearTimeout(timer);
           done = true;
           resolve(h => { handler = h; early.splice(0).forEach(h); });
-        }
+        } else throw new Error('unexpected');
       }).catch(fail);
     });
   });
@@ -130,6 +137,8 @@ function camera() {
   const turn = () => goodTurn(store.get('turn', null));
   const sens = store.get('sens', { motion: 2, noise: 2 });
   const S = { stream: null, micOn: true, facing: store.get('facing', 'environment'), device: '', devices: [], torch: false, name: store.get('name', 'Ragu cam'), paused: false };
+  // Every browser that ever watched with this key, and when it first did
+  const devices = store.get('devices', []);
   let peer, online = false, wake = null, starting = null, audio = null, analyser, samples, level = 0, talkers = 0;
 
   /* capture */
@@ -262,10 +271,23 @@ function camera() {
 
   /* viewers */
   const broadcast = m => { for (const s of sessions) if (s.ok) s.send(m); };
-  const state = () => ({ t: 'state', name: S.name, sens, cams: S.devices.length, paused: S.paused, mic: S.micOn && !!S.stream?.getAudioTracks().length, torch: S.torch, canTorch: !!S.stream?.getVideoTracks()[0]?.getCapabilities?.().torch });
+  // One phone can hold two connections for a moment while it reconnects
+  const watching = () => new Set([...sessions].filter(s => s.ok).map(s => s.device || s)).size;
+  const deviceEvent = d => ({ id: d.at + 'device', at: d.at, kind: 'device', img: '' });
+  function meet(s, id) {
+    if (s.met || !s.ok) return;
+    s.met = true; s.device = id;
+    if (!id || !devices.some(d => d.id === id)) {
+      const d = { id, at: Date.now() };
+      devices.push(d); if (devices.length > 40) devices.shift();
+      store.set('devices', devices); broadcast({ t: 'event', e: deviceEvent(d) });
+    }
+    hideLink(true); sendState();
+  }
+  const state = () => ({ t: 'state', name: S.name, viewers: watching(), sens, cams: S.devices.length, paused: S.paused, mic: S.micOn && !!S.stream?.getAudioTracks().length, torch: S.torch, canTorch: !!S.stream?.getVideoTracks()[0]?.getCapabilities?.().torch });
   function sendState() { broadcast(state()); status(); }
   function status() {
-    const n = [...sessions].filter(s => s.ok).length;
+    const n = watching();
     $('cam-dot').className = 'dot ' + (online ? 'on' : 'wait');
     $('cam-status').textContent = S.paused ? 'Camera paused by this device' : n ? (n === 1 ? '1 person watching' : n + ' people watching') : online ? 'Ready, nobody watching' : 'Connecting to the internet…';
   }
@@ -277,21 +299,25 @@ function camera() {
     setTimeout(() => hint?.close(), 15000);
   }
   async function admit(conn) {
-    if (sessions.size >= 6) return conn.close();
+    // Strangers who can't prove the key must not use up the places of people who can
+    if (conn.serialization !== 'json' || [...sessions].filter(s => !s.ok).length >= 6) return conn.close();
     offerRelay(conn).catch(e => console.warn('relay hint', e));
     const s = { conn, ok: false, pc: null, talking: false, send: m => { try { if (conn.open) conn.send(m); } catch { /* closing */ } } };
     sessions.add(s);
     const end = () => {
       if (!sessions.delete(s)) return;
       if (s.talking) talkers--;
-      s.pc?.close(); s.player?.remove(); conn.close(); status();
+      clearTimeout(s.unnamed); s.pc?.close(); s.player?.remove(); conn.close();
+      if (s.ok) sendState();
     };
     s.end = end;
     conn.on('close', end); conn.on('error', end);
     let listenTo;
     try { listenTo = await handshake(conn, key, 'cam'); } catch { return end(); }
     if (!sessions.has(s)) return;
+    if ([...sessions].filter(o => o.ok).length >= 6) return end();
     s.ok = true; s.seen = Date.now();
+    s.unnamed = setTimeout(() => meet(s, ''), 8000); // it didn't say which device it is
     const pc = s.pc = new RTCPeerConnection({ iceServers: iceServers(turn()) });
     const [v] = S.stream?.getVideoTracks() || [], [a] = S.stream?.getAudioTracks() || [];
     s.video = pc.addTransceiver(v || 'video', { direction: 'sendonly' }).sender;
@@ -305,7 +331,7 @@ function camera() {
     let chain = Promise.resolve();
     listenTo(m => { s.seen = Date.now(); chain = chain.then(() => command(s, m)).catch(e => console.warn('command', e)); });
     s.send(state());
-    for (const e of events) s.send({ t: 'event', e, old: true });
+    for (const e of [...events, ...devices.map(deviceEvent)].sort((a, b) => a.at - b.at)) s.send({ t: 'event', e, old: true });
     await pc.setLocalDescription(await pc.createOffer());
     s.send({ t: 'offer', sdp: pc.localDescription.sdp, turn: turn() });
     status();
@@ -313,6 +339,7 @@ function camera() {
   async function command(s, m) {
     if (m?.t === 'answer') await s.pc.setRemoteDescription({ type: 'answer', sdp: m.sdp });
     else if (m?.t === 'ice') await s.pc.addIceCandidate(m.c);
+    else if (m?.t === 'me' && /^[0-9a-f]{32}$/.test(m.id)) meet(s, m.id);
     else if (m?.t === 'flip') await flip();
     else if (m?.t === 'torch') {
       await S.stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: !S.torch }] });
@@ -368,17 +395,21 @@ function camera() {
   const link = () => location.origin + location.pathname + '#watch=' + key + packTurn(turn());
   const drawLink = () => {
     const q = qrcode(0, turn() ? 'L' : 'M'); q.addData(link()); q.make();
-    $('qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 12, scalable: true });
+    $('qr').src = q.createDataURL(4, 12);
     $('link-relay').hidden = !turn();
   };
   drawLink();
+  // The link is the key to the camera, so once a phone has it, don't leave it on show at home
+  function hideLink(yes) { $('pair').hidden = yes; $('link-hidden').hidden = !yes; }
+  hideLink(devices.length > 0);
+  $('link-show').onclick = () => hideLink(false);
   $('link-copy').onclick = async () => {
     try { await navigator.clipboard.writeText(link()); $('link-copy').textContent = 'Copied'; await wait(1800); $('link-copy').textContent = 'Copy link'; }
     catch { prompt('Copy this link', link()); }
   };
   $('link-share').hidden = !navigator.share;
   $('link-share').onclick = () => navigator.share({ title: S.name, url: link() }).catch(() => {});
-  $('link-new').onclick = () => { if (confirm('Everyone will need the new link to watch. Make a new one?')) { store.set('key', randomKey()); store.set('token', ''); location.reload(); } };
+  $('link-new').onclick = () => { if (confirm('Everyone will need the new link to watch. Make a new one?')) { store.set('key', randomKey()); store.set('devices', []); store.set('token', ''); location.reload(); } };
   $('cam-retry').onclick = start;
   $('cam-flip').onclick = flip;
   $('cam-mic').onclick = () => {
@@ -419,7 +450,8 @@ function viewer(key, linkTurn) {
   const known = cams().find(c => c.key === key);
   let turn = linkTurn || goodTurn(known?.turn);
   const remember = name => store.set('cams', [{ key, name, turn }, ...cams().filter(c => c.key !== key)]);
-  let name = known?.name || 'Ragu cam'; remember(name);
+  let name = known?.name || 'Ragu cam'; if (known) remember(name); // a new one is kept once it proves it's real
+  let me = store.get('me', ''); if (!/^[0-9a-f]{32}$/.test(me)) store.set('me', me = hex(crypto.getRandomValues(new Uint8Array(16))));
   $('v-name').textContent = document.title = name;
   const video = $('v-video');
   let run = 0, live = null, fails = 0, blocked = 0, retry, mic = null, chimer = null, unseen = 0;
@@ -447,10 +479,10 @@ function viewer(key, linkTurn) {
 
   async function connect() {
     drop();
-    const me = run, on = f => (...a) => { if (me === run) return f(...a); };
+    const attempt = run, on = f => (...a) => { if (attempt === run) return f(...a); };
     if (!fails) say('Connecting', 'Connecting to the camera…');
     const id = await peerId(key), tag = await turnTag(key, turn);
-    if (me !== run) return;
+    if (attempt !== run) return;
     const peer = new Peer({ config: { iceServers: iceServers(turn) }, debug: 0 });
     const l = live = { peer, conn: null, pc: null, heard: Date.now(), playing: false, found: false, timer: 0 };
     const lost = on(() => l.playing ? later('Connection lost. Reconnecting…')
@@ -463,9 +495,10 @@ function viewer(key, linkTurn) {
       else lost();
     }));
     peer.on('connection', on(async c => {
+      if (c.serialization !== 'json') return c.close();
       try {
         const t = unpackTurn(await unseal(key, String(c.metadata?.relay)));
-        if (me !== run || !t || l.playing || packTurn(t) === packTurn(turn)) return;
+        if (attempt !== run || !t || l.playing || packTurn(t) === packTurn(turn)) return;
         turn = t; remember(name); connect(); // start over, now with the relay
       } catch { c.close(); }
     }));
@@ -476,9 +509,9 @@ function viewer(key, linkTurn) {
       conn.peerConnection?.addEventListener('signalingstatechange', on(() => { if (conn.peerConnection?.remoteDescription) l.found = true; }));
       let listenTo;
       try { listenTo = await handshake(conn, key, 'view'); }
-      catch (e) { if (me === run) e.message === 'wrong key' ? later('That camera didn’t recognise this link.', 'Get a fresh link from the camera.') : lost(); return; }
-      if (me !== run) return;
-      l.heard = Date.now();
+      catch (e) { if (attempt === run) e.message === 'wrong key' ? later('That camera didn’t recognise this link.', 'Get a fresh link from the camera.') : lost(); return; }
+      if (attempt !== run) return;
+      l.heard = Date.now(); remember(name); send({ t: 'me', id: me });
       let chain = Promise.resolve();
       listenTo(on(m => { l.heard = Date.now(); chain = chain.then(on(() => receive(l, m, lost))).catch(e => console.warn('message', e)); }));
     }));
@@ -507,6 +540,7 @@ function viewer(key, linkTurn) {
     else if (m?.t === 'level') $('v-meter').style.transform = `scaleX(${Math.min(1, Math.max(0, +m.v || 0))})`;
     else if (m?.t === 'state') {
       name = String(m.name).slice(0, 40); $('v-name').textContent = document.title = name; remember(name);
+      $('v-watchers').textContent = m.viewers > 1 ? m.viewers + ' devices are watching now, including this one.' : '';
       $('v-motion').value = m.sens.motion; $('v-noise').value = m.sens.noise;
       $('v-flip').hidden = m.cams < 2; $('v-torch').hidden = !m.canTorch; $('v-torch').setAttribute('aria-pressed', !!m.torch);
       tell(m.paused ? 'The device at home has paused its camera. Its screen may be locked or another app is in front.' : m.mic ? '' : 'The microphone at home is off.');
@@ -522,11 +556,11 @@ function viewer(key, linkTurn) {
   }
 
   function log(e, old) {
-    if (!e || events.has(e.id) || !['motion', 'noise'].includes(e.kind)) return;
+    if (!e || events.has(e.id) || !['motion', 'noise', 'device'].includes(e.kind)) return;
     events.set(e.id, e); $('v-none').hidden = true;
     const li = document.createElement('li'), b = document.createElement('button'), text = document.createElement('span'), time = document.createElement('small');
     const at = new Date(e.at), today = at.toDateString() === new Date().toDateString();
-    text.textContent = e.kind === 'motion' ? 'Movement' : 'Sound';
+    text.textContent = { motion: 'Movement', noise: 'Sound', device: 'New phone or browser connected' }[e.kind];
     time.textContent = at.toLocaleString([], today ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' });
     text.append(time);
     if (/^data:image\/jpeg;base64,/.test(e.img)) b.append(Object.assign(new Image(), { src: e.img, alt: '' }));
@@ -635,5 +669,7 @@ fetch('version.txt?' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.tex
 }).catch(() => {});
 {
   const k = location.hash.match(WATCH);
-  if (k) viewer(k[1], k[2] && unpackTurn(k[2])); else if (location.hash === '#camera') camera(); else home();
+  // Another site could show this page inside its own and trick people into tapping it
+  if (window.top !== window) document.body.textContent = 'Open Ragu cam in its own tab.';
+  else if (k) viewer(k[1], k[2] && unpackTurn(k[2])); else if (location.hash === '#camera') camera(); else home();
 }
