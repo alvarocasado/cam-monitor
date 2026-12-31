@@ -9,6 +9,7 @@
    nobody can sit in the middle. Video is only negotiated after that. */
 
 const $ = id => document.getElementById(id);
+const VERSION = new URL(document.currentScript.src).search.slice(1);
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('ragu.' + k)) ?? d; } catch { return d; } },
@@ -80,6 +81,20 @@ function unpackTurn(text) {
 }
 const goodTurn = t => t && [t.url, t.user, t.pass].every(x => typeof x === 'string' && x.length < 300) && t.url ? { url: t.url, user: t.user, pass: t.pass } : null;
 const WATCH = /#watch=([\w-]{24})(?:\.([\w-]+))?$/;
+
+/* A phone with an older link, or older relay details, gets the current ones from the camera
+   through the introduction server, sealed with the key so that the server can't read them. */
+const sealKey = async key => crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc('ragu-cam-relay:' + key)), 'AES-GCM', false, ['encrypt', 'decrypt']);
+async function seal(key, text) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const box = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await sealKey(key), enc(text)));
+  return btoa(String.fromCharCode(...iv, ...box));
+}
+async function unseal(key, text) {
+  const b = Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, await sealKey(key), b.slice(12)));
+}
+const turnTag = async (key, t) => (await mac(key, 'relay|' + packTurn(t))).slice(0, 16);
 
 /* What each end offered, such as "direct v6, public v4, relay v4", to explain a failure */
 function routes(sdp) {
@@ -255,8 +270,15 @@ function camera() {
     $('cam-status').textContent = S.paused ? 'Camera paused by this device' : n ? (n === 1 ? '1 person watching' : n + ' people watching') : online ? 'Ready, nobody watching' : 'Connecting to the internet…';
   }
 
+  async function offerRelay(conn) {
+    const t = turn(), via = peer;
+    if (!t || !via?.open || conn.metadata?.relay === await turnTag(key, t)) return;
+    const hint = via.connect(conn.peer, { serialization: 'json', metadata: { relay: await seal(key, packTurn(t).slice(1)) } });
+    setTimeout(() => hint?.close(), 15000);
+  }
   async function admit(conn) {
     if (sessions.size >= 6) return conn.close();
+    offerRelay(conn).catch(e => console.warn('relay hint', e));
     const s = { conn, ok: false, pc: null, talking: false, send: m => { try { if (conn.open) conn.send(m); } catch { /* closing */ } } };
     sessions.add(s);
     const end = () => {
@@ -343,10 +365,11 @@ function camera() {
   setInterval(() => { for (const s of [...sessions]) if (s.ok && Date.now() - s.seen > 90000) s.end(); }, 10000);
 
   /* page */
-  const link = () => location.href.split('#')[0] + '#watch=' + key + packTurn(turn());
+  const link = () => location.origin + location.pathname + '#watch=' + key + packTurn(turn());
   const drawLink = () => {
     const q = qrcode(0, turn() ? 'L' : 'M'); q.addData(link()); q.make();
     $('qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 12, scalable: true });
+    $('link-relay').hidden = !turn();
   };
   drawLink();
   $('link-copy').onclick = async () => {
@@ -381,7 +404,7 @@ function camera() {
     }
     store.set('turn', v.url ? v : null);
     drawLink();
-    $('turn-note').textContent = v.url ? 'The relay works and is saved. Now scan the QR code again: the new link includes the relay.' : 'Relay removed.';
+    $('turn-note').textContent = v.url ? 'The relay works and is saved. Phones pick it up by themselves.' : 'Relay removed.';
     if (peer) { const old = peer; peer = null; for (const s of [...sessions]) s.end(); old.destroy(); online = false; status(); connect(); }
   };
   addEventListener('pagehide', () => peer?.destroy());
@@ -426,12 +449,12 @@ function viewer(key, linkTurn) {
     drop();
     const me = run, on = f => (...a) => { if (me === run) return f(...a); };
     if (!fails) say('Connecting', 'Connecting to the camera…');
-    const id = await peerId(key);
+    const id = await peerId(key), tag = await turnTag(key, turn);
     if (me !== run) return;
     const peer = new Peer({ config: { iceServers: iceServers(turn) }, debug: 0 });
     const l = live = { peer, conn: null, pc: null, heard: Date.now(), playing: false, found: false, timer: 0 };
     const lost = on(() => l.playing ? later('Connection lost. Reconnecting…')
-      : l.found && ++blocked > 1 ? later('Can’t get the video through on this network.', (turn ? 'The relay didn’t help. Check it in the camera’s settings at home, then scan the QR code again.' : 'Add a relay server in the camera’s settings at home, then scan the QR code again. Watching through a VPN into your home also works.') + ` (Here: ${routes(l.conn?.peerConnection?.localDescription?.sdp)}. Camera: ${routes(l.conn?.peerConnection?.remoteDescription?.sdp)}.)`)
+      : l.found && ++blocked > 1 ? later('Can’t get the video through on this network.', (turn ? 'The relay didn’t help. Check it in the camera’s settings at home.' : 'Reload the camera page at home and add a relay server in its settings. Watching through a VPN into your home also works.') + ` (Here: ${routes(l.conn?.peerConnection?.localDescription?.sdp)}. Camera: ${routes(l.conn?.peerConnection?.remoteDescription?.sdp)}.)`)
       : later('Still trying to reach the camera…'));
     l.timer = setInterval(() => { if (Date.now() - l.heard > (l.playing ? 9000 : 22000)) lost(); else if (l.playing) send({ t: 'here' }); }, 2000);
     peer.on('error', on(e => {
@@ -439,9 +462,16 @@ function viewer(key, linkTurn) {
       else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) { if (!l.playing) later('No connection. Check this device’s internet.'); }
       else lost();
     }));
+    peer.on('connection', on(async c => {
+      try {
+        const t = unpackTurn(await unseal(key, String(c.metadata?.relay)));
+        if (me !== run || !t || l.playing || packTurn(t) === packTurn(turn)) return;
+        turn = t; remember(name); connect(); // start over, now with the relay
+      } catch { c.close(); }
+    }));
     peer.on('open', on(async () => {
       if (l.conn) return;
-      const conn = l.conn = peer.connect(id, { serialization: 'json', reliable: true });
+      const conn = l.conn = peer.connect(id, { serialization: 'json', reliable: true, metadata: { relay: tag } });
       conn.on('close', lost);
       conn.peerConnection?.addEventListener('signalingstatechange', on(() => { if (conn.peerConnection?.remoteDescription) l.found = true; }));
       let listenTo;
@@ -596,6 +626,13 @@ function home() {
   };
 }
 addEventListener('hashchange', () => location.reload());
+/* GitHub Pages lets browsers keep old files for ten minutes, so ask which version is current. */
+fetch('version.txt?' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
+  const now = t.trim();
+  if (!/^\d+$/.test(now) || +now <= +VERSION || sessionStorage.getItem('ragu.tried') === now) return;
+  sessionStorage.setItem('ragu.tried', now);
+  location.replace(location.pathname + '?v=' + now + location.hash);
+}).catch(() => {});
 {
   const k = location.hash.match(WATCH);
   if (k) viewer(k[1], k[2] && unpackTurn(k[2])); else if (location.hash === '#camera') camera(); else home();

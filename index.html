@@ -8,10 +8,10 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#d9371c">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src https://0.peerjs.com wss://0.peerjs.com stun: turn: turns:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com stun: turn: turns:; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
-<link rel="stylesheet" href="style.css?3">
+<link rel="stylesheet" href="style.css?4">
 </head>
 <body>
 
@@ -65,13 +65,13 @@
     <div class="pair"><div id="qr" role="img" aria-label="QR code of the watch link"></div>
       <div><p>Scan this with the phone you will take with you. The link keeps working, so save it as a bookmark.</p>
       <div class="row wrap"><button id="link-copy" class="primary">Copy link</button><button id="link-share" hidden>Send link</button></div>
-      <p class="small">Anyone who has this link can watch.</p></div></div>
+      <p class="small">Anyone who has this link can watch.</p><p id="link-relay" class="small" hidden>It includes your relay server.</p></div></div>
     <h2>Before you leave</h2>
     <ul><li>Plug this device in.</li><li>Keep this page open and in front. A locked screen, a closed lid or another app stops the camera.</li><li id="wake-tip" hidden>This browser can’t keep the screen on by itself. Set auto-lock to Never.</li><li>Test it from your phone with Wi-Fi off, so you know it works from outside.</li></ul>
     <details><summary>Settings</summary>
       <label for="cam-name">Camera name</label><input id="cam-name" maxlength="40" autocomplete="off">
       <h3>Relay server</h3>
-      <p class="small">Only needed if the video won’t connect from outside your home. A free account at <a href="https://www.expressturn.com" target="_blank" rel="noopener noreferrer">ExpressTURN</a> gives you these three values. The watch link includes them, so scan the QR code again after saving.</p>
+      <p class="small">Only needed if the video won’t connect from outside your home. A free account at <a href="https://www.expressturn.com" target="_blank" rel="noopener noreferrer">ExpressTURN</a> gives you these three values.</p>
       <label for="turn-url">Server address</label><input id="turn-url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="free.expressturn.com:3478">
       <label for="turn-user">Username</label><input id="turn-user" autocomplete="off" autocapitalize="off" spellcheck="false">
       <label for="turn-pass">Password</label><input id="turn-pass" type="password" autocomplete="off">
@@ -112,6 +112,6 @@
 <noscript>This page needs JavaScript.</noscript>
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="app.js?3"></script>
+<script src="app.js?4"></script>
 </body>
 </html>

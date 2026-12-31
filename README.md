@@ -19,13 +19,17 @@ Put these files at the top of a repository, then choose **Settings > Pages > Dep
 - Video goes straight between the two browsers over WebRTC, encrypted. It isn't recorded or uploaded.
 - The public [PeerJS](https://peerjs.com) server only introduces the browsers to each other. It is free and comes with no uptime promise.
 - The watch link holds a secret key, after the `#`, which browsers don't send to any server. Both ends prove they know it before any video flows. Anyone with the link can watch; **Settings > Make a new link** on the camera locks old links out.
-- Some networks block direct connections, mobile ones above all. The video then needs a relay (TURN) server. The page tries the PeerJS one; for something more dependable, enter your own under **Settings > Relay server** on the camera. Saving tests it first, and the watch link then carries the relay details, so scan the QR code again. A VPN into the camera's home network also works, with no relay.
+- Some networks block direct connections, mobile ones above all. The video then needs a relay (TURN) server. The page tries the PeerJS one; for something more dependable, enter your own under **Settings > Relay server** on the camera. Saving tests it first. The watch link then carries the relay details, and phones with an older link get them from the camera, encrypted with the key in the link. A VPN into the camera's home network also works, with no relay.
 
 ## Limits
 
 - Browsers stop the camera when the phone locks or another app comes to the front.
 - The activity list lives in the camera page's memory (last 60 items) and clears when that page reloads.
 - There are no push notifications while the watch page is closed.
+
+## Change it
+
+When you change `app.js` or `style.css`, raise the number in `version.txt` and in the two `?N` addresses in `index.html`. Pages with an older version then reload themselves when opened.
 
 ## Test locally
 
