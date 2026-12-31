@@ -65,11 +65,30 @@ function handshake(conn, key, role) {
 }
 
 const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
-function iceServers() {
-  const t = store.get('turn', null);
+function iceServers(t) {
   const base = [...STUN, ...(window.peerjs?.util?.defaultConfig?.iceServers || []).filter(s => String(s.urls).startsWith('turn'))];
   return t?.url ? [...base, { urls: turnUrls(t.url), username: t.user, credential: t.pass }] : base;
 }
+/* The watch link carries the relay details too. Many phones on mobile data can only be
+   reached through a relay they asked for themselves, before they have met the camera. */
+const packTurn = t => t?.url ? '.' + btoa(String.fromCharCode(...enc(JSON.stringify([t.url, t.user, t.pass])))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : '';
+function unpackTurn(text) {
+  try {
+    const [url, user, pass] = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
+    return goodTurn({ url, user, pass });
+  } catch { return null; }
+}
+const goodTurn = t => t && [t.url, t.user, t.pass].every(x => typeof x === 'string' && x.length < 300) && t.url ? { url: t.url, user: t.user, pass: t.pass } : null;
+const WATCH = /#watch=([\w-]{24})(?:\.([\w-]+))?$/;
+
+/* What each end offered, such as "direct v6, public v4, relay v4", to explain a failure */
+function routes(sdp) {
+  const kinds = { host: 'direct', srflx: 'public', prflx: 'public', relay: 'relay' };
+  const all = [...(sdp || '').matchAll(/a=candidate:\S+ \d+ (\S+) \d+ (\S+) \d+ typ (\w+)/g)]
+    .map(([, proto, ip, typ]) => (kinds[typ] || typ) + (ip.endsWith('.local') ? '' : ip.includes(':') ? ' v6' : ' v4') + (/tcp/i.test(proto) ? ' tcp' : ''));
+  return [...new Set(all)].join(', ') || 'none';
+}
+
 function turnUrls(text) {
   return text.split(/[\s,]+/).filter(Boolean).flatMap(u => /^turns?:/.test(u) ? [u] :
     [`turn:${u}?transport=udp`, `turn:${u}?transport=tcp`, `turns:${u.replace(/:\d+$/, '')}:443?transport=tcp`]);
@@ -93,6 +112,7 @@ function camera() {
   if (!KEY.test(key)) store.set('key', key = randomKey());
   const video = $('cam-video');
   const sessions = new Set(), events = [];
+  const turn = () => goodTurn(store.get('turn', null));
   const sens = store.get('sens', { motion: 2, noise: 2 });
   const S = { stream: null, micOn: true, facing: store.get('facing', 'environment'), device: '', devices: [], torch: false, name: store.get('name', 'Ragu cam'), paused: false };
   let peer, online = false, wake = null, starting = null, audio = null, analyser, samples, level = 0, talkers = 0;
@@ -250,7 +270,7 @@ function camera() {
     try { listenTo = await handshake(conn, key, 'cam'); } catch { return end(); }
     if (!sessions.has(s)) return;
     s.ok = true; s.seen = Date.now();
-    const pc = s.pc = new RTCPeerConnection({ iceServers: iceServers() });
+    const pc = s.pc = new RTCPeerConnection({ iceServers: iceServers(turn()) });
     const [v] = S.stream?.getVideoTracks() || [], [a] = S.stream?.getAudioTracks() || [];
     s.video = pc.addTransceiver(v || 'video', { direction: 'sendonly' }).sender;
     s.audio = pc.addTransceiver(a || 'audio', { direction: 'sendrecv' }).sender;
@@ -265,7 +285,7 @@ function camera() {
     s.send(state());
     for (const e of events) s.send({ t: 'event', e, old: true });
     await pc.setLocalDescription(await pc.createOffer());
-    s.send({ t: 'offer', sdp: pc.localDescription.sdp, ice: iceServers() });
+    s.send({ t: 'offer', sdp: pc.localDescription.sdp, turn: turn() });
     status();
   }
   async function command(s, m) {
@@ -290,7 +310,7 @@ function camera() {
   async function connect() {
     const id = await peerId(key);
     let token = store.get('token', ''); if (!token) store.set('token', token = hex(crypto.getRandomValues(new Uint8Array(8))));
-    const p = peer = new Peer(id, { token, config: { iceServers: iceServers() }, debug: 0 });
+    const p = peer = new Peer(id, { token, config: { iceServers: iceServers(turn()) }, debug: 0 });
     let tries = 0;
     const again = () => {
       if (p !== peer) return;
@@ -323,9 +343,12 @@ function camera() {
   setInterval(() => { for (const s of [...sessions]) if (s.ok && Date.now() - s.seen > 90000) s.end(); }, 10000);
 
   /* page */
-  const link = () => location.href.split('#')[0] + '#watch=' + key;
-  const q = qrcode(0, 'M'); q.addData(link()); q.make();
-  $('qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 12, scalable: true });
+  const link = () => location.href.split('#')[0] + '#watch=' + key + packTurn(turn());
+  const drawLink = () => {
+    const q = qrcode(0, turn() ? 'L' : 'M'); q.addData(link()); q.make();
+    $('qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 12, scalable: true });
+  };
+  drawLink();
   $('link-copy').onclick = async () => {
     try { await navigator.clipboard.writeText(link()); $('link-copy').textContent = 'Copied'; await wait(1800); $('link-copy').textContent = 'Copy link'; }
     catch { prompt('Copy this link', link()); }
@@ -357,7 +380,8 @@ function camera() {
       if (!ok) { $('turn-note').textContent = 'The relay didn’t accept these details, so they weren’t saved. Check all three values.'; return; }
     }
     store.set('turn', v.url ? v : null);
-    $('turn-note').textContent = v.url ? 'The relay works and is saved.' : 'Relay removed.';
+    drawLink();
+    $('turn-note').textContent = v.url ? 'The relay works and is saved. Now scan the QR code again: the new link includes the relay.' : 'Relay removed.';
     if (peer) { const old = peer; peer = null; for (const s of [...sessions]) s.end(); old.destroy(); online = false; status(); connect(); }
   };
   addEventListener('pagehide', () => peer?.destroy());
@@ -366,11 +390,12 @@ function camera() {
 }
 
 /* ---------- viewer ---------- */
-function viewer(key) {
+function viewer(key, linkTurn) {
   show('viewer');
   const cams = () => store.get('cams', []);
-  const remember = name => store.set('cams', [{ key, name }, ...cams().filter(c => c.key !== key)]);
   const known = cams().find(c => c.key === key);
+  let turn = linkTurn || goodTurn(known?.turn);
+  const remember = name => store.set('cams', [{ key, name, turn }, ...cams().filter(c => c.key !== key)]);
   let name = known?.name || 'Ragu cam'; remember(name);
   $('v-name').textContent = document.title = name;
   const video = $('v-video');
@@ -403,10 +428,10 @@ function viewer(key) {
     if (!fails) say('Connecting', 'Connecting to the camera…');
     const id = await peerId(key);
     if (me !== run) return;
-    const peer = new Peer({ config: { iceServers: iceServers() }, debug: 0 });
+    const peer = new Peer({ config: { iceServers: iceServers(turn) }, debug: 0 });
     const l = live = { peer, conn: null, pc: null, heard: Date.now(), playing: false, found: false, timer: 0 };
     const lost = on(() => l.playing ? later('Connection lost. Reconnecting…')
-      : l.found && ++blocked > 1 ? later('Can’t get the video through on this network.', 'If this keeps happening, add a relay server in the camera’s settings at home. Until then, try Wi-Fi in place of mobile data, or the other way round.')
+      : l.found && ++blocked > 1 ? later('Can’t get the video through on this network.', (turn ? 'The relay didn’t help. Check it in the camera’s settings at home, then scan the QR code again.' : 'Add a relay server in the camera’s settings at home, then scan the QR code again. Watching through a VPN into your home also works.') + ` (Here: ${routes(l.conn?.peerConnection?.localDescription?.sdp)}. Camera: ${routes(l.conn?.peerConnection?.remoteDescription?.sdp)}.)`)
       : later('Still trying to reach the camera…'));
     l.timer = setInterval(() => { if (Date.now() - l.heard > (l.playing ? 9000 : 22000)) lost(); else if (l.playing) send({ t: 'here' }); }, 2000);
     peer.on('error', on(e => {
@@ -431,7 +456,8 @@ function viewer(key) {
 
   async function receive(l, m, lost) {
     if (m?.t === 'offer') {
-      const pc = l.pc = new RTCPeerConnection({ iceServers: m.ice });
+      if ('turn' in m) { turn = goodTurn(m.turn); remember(name); } // learned for next time, on any network
+      const pc = l.pc = new RTCPeerConnection({ iceServers: iceServers(turn) });
       const stream = new MediaStream();
       pc.ontrack = e => { stream.addTrack(e.track); video.srcObject = stream; video.play().catch(() => {}); };
       pc.onicecandidate = e => e.candidate && send({ t: 'ice', c: e.candidate.toJSON() });
@@ -565,12 +591,12 @@ function home() {
   $('go-camera').onclick = camera;
   $('paste-form').onsubmit = e => {
     e.preventDefault();
-    const k = $('paste-link').value.trim().match(/(?:#watch=|^)([\w-]{24})$/)?.[1];
-    if (k) location.hash = 'watch=' + k; else $('paste-error').textContent = 'That isn’t a watch link. Copy the whole link from the camera page.';
+    const k = $('paste-link').value.trim().match(WATCH)?.[0];
+    if (k) location.hash = k; else $('paste-error').textContent = 'That isn’t a watch link. Copy the whole link from the camera page.';
   };
 }
 addEventListener('hashchange', () => location.reload());
 {
-  const k = location.hash.match(/^#watch=([\w-]{24})$/)?.[1];
-  if (k) viewer(k); else if (location.hash === '#camera') camera(); else home();
+  const k = location.hash.match(WATCH);
+  if (k) viewer(k[1], k[2] && unpackTurn(k[2])); else if (location.hash === '#camera') camera(); else home();
 }
