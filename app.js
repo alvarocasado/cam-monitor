@@ -137,6 +137,26 @@ async function relayWorks(t) {
   } finally { pc.close(); }
 }
 
+/* Keeps the screen on while wanted() is true. Safari only allows the first request right after a
+   finished tap, and the system can take the lock back at any time, so keep asking. tell() gets
+   '' when it works, 'refused' or 'missing' when it doesn't. */
+function keepAwake(wanted, tell = () => {}) {
+  if (!navigator.wakeLock) { tell('missing'); return () => {}; }
+  let lock = null, asking = false;
+  const check = async () => {
+    if (!wanted()) { lock?.release().catch(() => {}); lock = null; return; }
+    if (asking || document.hidden || (lock && !lock.released)) return;
+    asking = true;
+    try { lock = await navigator.wakeLock.request('screen'); tell(''); }
+    catch { if (!document.hidden) tell('refused'); }
+    asking = false;
+  };
+  for (const type of ['click', 'pointerup', 'keydown']) document.addEventListener(type, () => setTimeout(check));
+  document.addEventListener('visibilitychange', check);
+  setInterval(check, 5000);
+  return check;
+}
+
 /* ---------- camera ---------- */
 function camera() {
   show('camera');
@@ -150,7 +170,7 @@ function camera() {
   const S = { stream: null, micOn: true, facing: store.get('facing', 'environment'), device: '', devices: [], torch: false, name: store.get('name', 'Ragu cam'), paused: false };
   // Every browser that ever watched with this key, and when it first did
   const devices = store.get('devices', []);
-  let peer, online = false, wake = null, starting = null, audio = null, analyser, samples, level = 0, talkers = 0;
+  let peer, online = false, starting = null, audio = null, analyser, samples, level = 0, talkers = 0;
 
   /* capture */
   async function open() {
@@ -200,7 +220,7 @@ function camera() {
     if (!a) $('cam-mic').textContent = 'No microphone';
     listen(a);
     for (const s of sessions) if (s.pc) { s.video.replaceTrack(v); s.audio.replaceTrack(a || null); }
-    keepAwake(); sendState();
+    awake(); sendState();
     if (!peer) connect();
   }
   function flip() {
@@ -212,11 +232,11 @@ function camera() {
     }
     return start();
   }
-  async function keepAwake() {
-    if (wake && !wake.released) return;
-    try { wake = await navigator.wakeLock.request('screen'); $('wake-tip').hidden = true; }
-    catch { $('wake-tip').hidden = document.hidden; }
-  }
+  const awake = keepAwake(() => !!S.stream, problem => {
+    $('wake-tip').hidden = !problem;
+    $('wake-tip').textContent = problem === 'missing' ? 'This browser can’t keep the screen on by itself. Set auto-lock to Never.'
+      : 'The screen may turn off. Tap this page once. If this message stays, set auto-lock to Never.';
+  });
 
   /* sound */
   function listen(track) {
@@ -449,11 +469,11 @@ function camera() {
   addEventListener('online', renew);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
-    keepAwake(); audio?.resume().catch(() => {});
+    audio?.resume().catch(() => {});
     const v = S.stream?.getVideoTracks()[0];
     if (S.stream && (!v || v.readyState === 'ended' || v.muted)) start();
   });
-  document.addEventListener('pointerdown', () => { audio?.resume().catch(() => {}); keepAwake(); });
+  document.addEventListener('pointerdown', () => { audio?.resume().catch(() => {}); });
   setInterval(() => { hear(); if (sessions.size) broadcast({ t: 'level', v: +level.toFixed(2) }); }, 250);
   setInterval(look, 500);
   setInterval(() => { for (const s of [...sessions]) if (s.ok && Date.now() - s.seen > 90000) s.end(); }, 10000);
@@ -561,6 +581,7 @@ function viewer(key, linkTurn) {
     $('v-wait').hidden = !msg; $('v-msg').textContent = msg || ''; $('v-help').textContent = help;
     for (const id of ['v-talk', 'v-snap', 'v-flip', 'v-torch', 'v-full', 'v-pip', 'v-motion', 'v-noise', 'v-quality']) $(id).disabled = state !== 'Live';
   }
+  const awake = keepAwake(() => !!live?.playing); // only while there is something to watch
   const send = m => { try { live?.conn.open && live.conn.send(m); } catch { /* reconnecting */ } };
 
   function drop() {
@@ -653,7 +674,7 @@ function viewer(key, linkTurn) {
       pc.onconnectionstatechange = () => {
         if (pc !== live?.pc) return;
         if (pc.connectionState === 'connected') {
-          l.playing = true; fails = blocked = 0; say('Live'); send({ t: 'quality', v: $('v-quality').value }); setTimeout(() => path(pc), 3000);
+          l.playing = true; fails = blocked = 0; say('Live'); awake(); send({ t: 'quality', v: $('v-quality').value }); setTimeout(() => path(pc), 3000);
         } else if (pc.connectionState === 'failed') lost();
       };
       await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
